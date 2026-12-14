@@ -1,23 +1,71 @@
 [project]
 name = "auto-pam-tid"
+version = "2.0.0"
+description = "Passwordless sudo with Touch ID and Apple Watch"
+readme = "README.md"
+license = { file = "LICENSE" }
 authors = [
     { name = "Paul Durivage", email = "pauldurivage@gmail.com" },
 ]
-license = { file = "LICENSE" }
-readme = "README.md"
-description = "Passwordless sudo with Touch ID"
-requires-python = ">= 3.10"
-version = "1.0.0"
+requires-python = ">= 3.14"
+dependencies = [
+    "rich>=13.0",
+]
+
+[project.scripts]
+pam_tid = "pam_tid.pam_tid:main"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.0",
+    "ruff>=0.11",
+    "ty>=0.0.1a1",
+]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[tool.hatch.build.target.sdist.force-include]
-"src/pam_tid.py" = "src/pam_tid/pam_tid.py"
-
 [tool.hatch.build.targets.wheel]
 packages = ["src/pam_tid"]
 
-[project.scripts]
-pam_tid = "pam_tid.pam_tid:main"
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+preview = true
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "missing-trailing-comma",  # Conflicts with ruff format
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = [
+    "pytest-unittest-assertion",  # Test suite uses stdlib unittest assertions (keeps S101 active)
+    "pytest-unittest-raises-assertion",  # Test suite uses stdlib unittest.TestCase.assertRaises
+]
+"tests/test_integration.py" = [
+    "subprocess-without-shell-equals-true",  # Integration tests invoke zsh/bash/xonsh subprocesses
+    "suspicious-subprocess-import",  # Integration tests invoke real shell subprocesses
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.Any".msg = "Importing typing.Any is banned; use concrete types, object, Protocol, or TypeVar."
+"typing_extensions.Any".msg = "Importing typing_extensions.Any is banned; use concrete types, object, Protocol, or TypeVar."
+
+[tool.ty.environment]
+python-version = "3.14"
+
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ty.rules]
+all = "error"
+
+[tool.ty.terminal]
+error-on-warning = true

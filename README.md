@@ -1,48 +1,140 @@
 # perpetual-touch-id-for-sudo
 
-![Screenshot 2023-11-22 at 4.26.55 PM.png](./readme/sudo.png)
+![Screenshot 2023-11-22 at 4.26.55 PM.png](./readme/sudo.png)
 
 Consider reading my (probably redundant) [Medium post](https://medium.com/@durivage/automatically-enable-touch-id-for-sudo-on-macos-0369ad1f114f) about this.
 
-## Why does this exist?
+## Purpose
 
-Did you know Touch ID can be used for passwordless sudo in your terminal on macOS?  You just need to add the following line into your `/etc/pam.d/sudo` file:
+macOS supports **Touch ID** (`pam_tid.so`) and **Apple Watch** (`pam_watchid.so`) for `sudo` authentication. macOS updates overwrite `/etc/pam.d/sudo` and remove custom entries.
 
-```
-auth sufficient pam_tid.so
-```
+`pam_tid` checks and repairs your `sudo` PAM file, keeps authentication precedence in the correct order, and installs shell wrappers and completion scripts for `zsh`, `bash`, `fish`, and `xonsh`.
 
-But there's one major problem: every time you upgrade macOS, the updater blows this change away.
+## Requirements
 
-This script helps you keep your `/etc/pam.d/sudo` up-to-date so you don't need to fix this file with every system upgrade.
+- macOS
+- Python `>= 3.14` (development environment uses Python `3.15`)
 
-## How to Use
+## Installation
 
-Drop `src/pam_tid/pam_tid.py` somewhere on your file system.  I keep mine at `~/.local/bin/pam_tid.py`.  I made mine executable with the following:
+Install with `uv` (recommended):
 
 ```bash
-chmod u+x ~/.local/bin/pam_tid.py
+uv tool install --python 3.15 git+https://github.com/angstwad/perpetual-touch-id-for-sudo
 ```
 
-Alternatively, pip install from github:
+Or install with `pip`:
 
 ```bash
 pip3 install --user git+https://github.com/angstwad/perpetual-touch-id-for-sudo
 ```
 
-Once installed, get the path to it and use the path to it in the below shell function:
+### Apple Watch Prerequisite (`pam_watchid.so`)
+
+macOS includes `pam_tid.so` by default. Apple Watch `sudo` authentication requires the third-party [`pam-watchid`](https://github.com/mostpinkest/pam-watchid) module, typically installed at `/usr/local/lib/pam/pam_watchid.so.2`.
+
+macOS OpenPAM fails to start `sudo` if `/etc/pam.d/sudo` references a missing `.so` file. To prevent `sudo` lockouts:
+
+- `pam_tid watch` refuses to modify the PAM file if the `pam_watchid` binary does not exist on disk.
+- `pam_tid all` skips Apple Watch when the binary is absent and manages Touch ID only. Once you install `pam_watchid`, `pam_tid all` enables Apple Watch automatically.
+- `pam_tid watch --check` and `pam_tid all --check` report an error if an active `pam_watchid` line points to a missing binary.
+
+## Usage
+
+### Auth Modes (`tid`, `watch`, `all`)
+
+Each auth subcommand supports `--check` (exits `0` if compliant, `1` if non-compliant) and remediation when `--check` is omitted. `tid` and `watch` also support `--remove`.
+
 ```bash
-which pam_tid  # probably something like ~/.local/bin/pam_tid?
+# Touch ID only
+pam_tid tid --check
+sudo pam_tid tid
+sudo pam_tid tid --remove
+
+# Apple Watch only (keeps Touch ID if present)
+pam_tid watch --check
+sudo pam_tid watch
+sudo pam_tid watch --reason "execute a command as root"
+sudo pam_tid watch --module-path /usr/local/lib/pam/pam_watchid.so.2
+sudo pam_tid watch --remove
+
+# All available modes in precedence order
+pam_tid all --check
+sudo pam_tid all
 ```
 
+Common options:
 
-Add the following function into your shell `rc` file.  Because I use bash, I appended this to my `.bashrc`:
+- `--file PATH`: Set the target PAM file (default: `/etc/pam.d/sudo`).
+- `--precedence ORDER`: Set relative order (`tid,watch` or `watch,tid`; default: `tid,watch`).
+- `--strict`: Exit with code `2` when warnings occur.
+- `-q`, `--quiet`: Suppress non-error output and warnings.
+- `--no-color`: Disable ANSI colors (top-level flag).
+
+#### Precedence and `sudo_local`
+
+OpenPAM evaluates `auth sufficient` lines from top to bottom and stops on the first success:
+
+1. `pam_reattach.so` (kept above biometric entries when present, for `tmux` and `screen`)
+2. `auth sufficient pam_tid.so` (default first; responds immediately when Touch ID is available)
+3. `auth sufficient pam_watchid.so` (default second; fallback in clamshell mode or on external keyboards)
+4. `pam_smartcard.so` and `pam_opendirectory.so` (password fallback)
+
+To write to macOS's update-persistent file instead of `/etc/pam.d/sudo`, pass `--file /etc/pam.d/sudo_local`. When targeting `/etc/pam.d/sudo`, `pam_tid` also inspects `/etc/pam.d/sudo_local` (via `auth include sudo_local`) and warns about cross-file duplicates or precedence conflicts.
+
+### Shell Profile Mode (`profile`)
+
+Install, check, preview, or remove a managed `sudo` wrapper block in your shell RC file (`zsh`, `bash`, `fish`, or `xonsh`). The wrapper includes a re-entrancy guard, passes `sudo pam_tid ...` calls through directly, sets `PYTHONDONTWRITEBYTECODE=1` during `sudo` remediation, and warns if an unmanaged `sudo` function or alias already exists in the RC file.
 
 ```bash
-function sudo {
-    ${HOME}/.local/bin/pam_tid.py --check || echo "Enabling Touch ID for sudo..."; /usr/bin/sudo ${HOME}/.local/bin/pam_tid.py
-    /usr/bin/sudo "$@"
-}
+# Preview the managed block without writing
+pam_tid profile --mode all --with-completion --dry-run
+
+# Install or update the block in your detected shell RC file
+pam_tid profile --mode all --with-completion
+
+# Specify a shell explicitly (zsh, bash, fish, or xonsh)
+pam_tid profile --shell xonsh --mode all --with-completion
+
+# Check or remove the managed block
+pam_tid profile --check
+pam_tid profile --uninstall
 ```
 
-That's it!  Now if you try to run `sudo` and the Touch ID isn't enabled, it'll fix it before proceeding.  
+### Shell Completion Mode (`completion`)
+
+Print a completion script to `stdout` or install it into your shell's completion directory (`~/.zsh/completions/_pam_tid`, `~/.local/share/bash-completion/completions/pam_tid`, `~/.config/fish/completions/pam_tid.fish`, or `~/.config/xonsh/rc.d/pam_tid.xsh`).
+
+```bash
+# Zsh
+eval "$(pam_tid completion zsh)"
+pam_tid completion zsh --install
+
+# Bash
+eval "$(pam_tid completion bash)"
+pam_tid completion bash --install
+
+# Fish
+pam_tid completion fish | source
+pam_tid completion fish --install
+
+# Xonsh (rc.d loads automatically on startup)
+execx($(pam_tid completion xonsh))
+pam_tid completion xonsh --install
+```
+
+All shells also support `--check`, `--uninstall`, and `--path PATH`.
+
+## Development
+
+The repository enforces `ruff` (`select = ["ALL"]`, `preview = true`, 100-character line limit, banned `typing.Any` imports) and `ty` (`all = "error"`, `error-on-warning = true`) via `pre-commit`.
+
+```bash
+uv sync --python 3.15
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check
+uv run python -m unittest discover -s tests -v
+uv run pre-commit install
+uv run pre-commit run --all-files
+```
